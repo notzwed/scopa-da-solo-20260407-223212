@@ -7,14 +7,47 @@
     return;
   }
 
-  const STORAGE_KEY = "scopa-solo-best-scope";
+  const BEST_SCOPE_STORAGE_KEY = "scopa-solo-best-scope";
+  const COIN_TOTAL_STORAGE_KEY = "scopa-solo-coin-total";
+  const COIN_REWARD_PER_CAPTURED_CARD = 1;
+  const COIN_REWARD_SCOPA_BONUS = 6;
+  const COIN_REWARD_CLEAN_TABLE_BONUS = 12;
   const CLASSIC_RATIO = "680 / 980";
-  const FACE_ASSET_BASE = "assets/classic";
+  const FACE_SPRITE_SHEET = {
+    path: "playingCards.svg",
+    width: 2092,
+    height: 792,
+    cardWidth: 136,
+    cardHeight: 186,
+    startX: 6,
+    startY: 6,
+    stepX: 150,
+    stepY: 200
+  };
+  const BACK_SPRITE_SHEET = {
+    path: "playingCards_back.svg",
+    width: 750,
+    height: 600,
+    cardWidth: 140,
+    cardHeight: 190,
+    startX: 10,
+    startY: 10,
+    stepX: 150,
+    stepY: 200,
+    redModelColumn: 3,
+    redModelRow: 0
+  };
   const DISPLAY_RANK = {
     1: "A",
     8: "J",
     9: "Q",
     10: "K"
+  };
+  const SUIT_SPRITE_ROW = {
+    spade: 0,
+    bastoni: 1,
+    denari: 2,
+    coppe: 3
   };
   const SUIT_THEME = {
     bastoni: {
@@ -116,9 +149,11 @@
   const state = {
     game: initialGame,
     bestScope: loadBestScope(),
+    coins: loadCoinTotal(),
     hasStarted: false,
     animating: false,
     dealAnimationQueued: false,
+    coinEffectTimer: 0,
     drag: null,
     displayCounts: {
       deck: initialGame.deck.length,
@@ -131,6 +166,9 @@
   };
 
   const refs = {
+    hudBank: document.getElementById("hud-bank"),
+    coinCount: document.getElementById("coin-count"),
+    coinGain: document.getElementById("coin-gain"),
     handZone: document.getElementById("hand-zone"),
     tableZone: document.getElementById("table-zone"),
     moveTargets: document.getElementById("move-targets"),
@@ -158,7 +196,7 @@
 
   function loadBestScope() {
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const raw = window.localStorage.getItem(BEST_SCOPE_STORAGE_KEY);
       const parsed = Number(raw);
       return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
     } catch (error) {
@@ -168,7 +206,25 @@
 
   function saveBestScope(value) {
     try {
-      window.localStorage.setItem(STORAGE_KEY, String(value));
+      window.localStorage.setItem(BEST_SCOPE_STORAGE_KEY, String(value));
+    } catch (error) {
+      return;
+    }
+  }
+
+  function loadCoinTotal() {
+    try {
+      const raw = window.localStorage.getItem(COIN_TOTAL_STORAGE_KEY);
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  function saveCoinTotal(value) {
+    try {
+      window.localStorage.setItem(COIN_TOTAL_STORAGE_KEY, String(value));
     } catch (error) {
       return;
     }
@@ -198,12 +254,86 @@
     return count + " " + (count === 1 ? "scopa" : "scope");
   }
 
+  function formatCoinCount(count) {
+    return count.toLocaleString("it-IT");
+  }
+
+  function calculateTablePenalty(tableCount) {
+    return Math.floor(tableCount * 0.5);
+  }
+
+  function getVictoryOutcome(game) {
+    const tablePenalty = calculateTablePenalty(game.table.length);
+    const finalScore = game.scopeCount - tablePenalty;
+    const hasWon = finalScore > 0 && Math.abs(finalScore) % 2 === 1;
+
+    return {
+      tablePenalty: tablePenalty,
+      finalScore: finalScore,
+      hasWon: hasWon,
+      parityLabel: Math.abs(finalScore) % 2 === 1 ? "dispari" : "pari"
+    };
+  }
+
   function totalCardCount(game) {
     return game.deck.length + game.hand.length + game.table.length + game.captured.length;
   }
 
-  function cardAssetSrc(card) {
-    return FACE_ASSET_BASE + "/" + card.suit + "-" + card.value + ".png";
+  function faceSpriteColumn(value) {
+    if (value >= 1 && value <= 7) {
+      return value - 1;
+    }
+
+    if (value === 8) {
+      return 10;
+    }
+
+    if (value === 9) {
+      return 11;
+    }
+
+    return 12;
+  }
+
+  function spriteViewBox(sheet, column, row) {
+    const x = sheet.startX + column * sheet.stepX;
+    const y = sheet.startY + row * sheet.stepY;
+
+    return x + " " + y + " " + sheet.cardWidth + " " + sheet.cardHeight;
+  }
+
+  function buildSpriteMarkup(path, sheet, column, row) {
+    return (
+      '<svg class="card-sprite" viewBox="' +
+      spriteViewBox(sheet, column, row) +
+      '" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">' +
+      '<image href="' +
+      path +
+      '" width="' +
+      sheet.width +
+      '" height="' +
+      sheet.height +
+      '" preserveAspectRatio="xMinYMin meet"></image>' +
+      "</svg>"
+    );
+  }
+
+  function buildFaceSpriteMarkup(card) {
+    return buildSpriteMarkup(
+      FACE_SPRITE_SHEET.path,
+      FACE_SPRITE_SHEET,
+      faceSpriteColumn(card.value),
+      SUIT_SPRITE_ROW[card.suit]
+    );
+  }
+
+  function buildBackSpriteMarkup() {
+    return buildSpriteMarkup(
+      BACK_SPRITE_SHEET.path,
+      BACK_SPRITE_SHEET,
+      BACK_SPRITE_SHEET.redModelColumn,
+      BACK_SPRITE_SHEET.redModelRow
+    );
   }
 
   function handTilt(index, total) {
@@ -211,13 +341,13 @@
       return "0deg";
     }
 
-    const spread = Math.min(4, total * 1.25);
+    const spread = Math.min(2.4, total * 0.72);
     const offset = index - (total - 1) / 2;
     return offset * spread + "deg";
   }
 
   function tableTilt(index) {
-    const tilts = ["-0.8deg", "0.9deg", "-0.4deg", "0.55deg", "-0.55deg", "0.35deg"];
+    const tilts = ["-0.14deg", "0.18deg", "-0.09deg", "0.12deg", "-0.12deg", "0.08deg"];
     return tilts[index % tilts.length];
   }
 
@@ -229,7 +359,7 @@
     const progress = index / (total - 1);
     const spreadX = Math.min(9, (total - 1) * 0.24) * (kind === "deck" ? -1 : 1);
     const spreadY = Math.min(14, (total - 1) * 0.38);
-    const rotation = (progress - 0.5) * (kind === "deck" ? -2.8 : 2.8);
+    const rotation = (progress - 0.5) * (kind === "deck" ? -1.8 : 1.8);
 
     return (
       "--stack-x:" +
@@ -248,7 +378,9 @@
     return (
       '<span class="card-back stack-card" aria-hidden="true" style="' +
       stackCardStyle(index, total, kind) +
-      '"></span>'
+      '">' +
+      buildBackSpriteMarkup() +
+      "</span>"
     );
   }
 
@@ -504,6 +636,10 @@
       classes.push("is-pending-deal");
     }
 
+    if (options.faceDown) {
+      classes.push("is-face-down");
+    }
+
     return (
       '<div class="' +
       classes.join(" ") +
@@ -516,12 +652,12 @@
       ';" aria-label="' +
       escapeHtml(formatCardName(card)) +
       '">' +
+      '<span class="card-shell">' +
       '<span class="card-face">' +
-      '<img src="' +
-      cardAssetSrc(card) +
-      '" alt="' +
-      escapeHtml(formatCardName(card)) +
-      '" draggable="false">' +
+      buildFaceSpriteMarkup(card) +
+      "</span>" +
+      '<span class="card-back-face" aria-hidden="true">' +
+      buildBackSpriteMarkup() +
       "</span>" +
       "</div>"
     );
@@ -534,6 +670,7 @@
     refs.tableLeftCount.textContent = state.game.table.length;
     refs.deckLeftCount.textContent = state.displayCounts.deck;
     refs.startBestScope.textContent = formatScopeCount(state.bestScope);
+    refs.coinCount.textContent = formatCoinCount(state.coins);
   }
 
   function renderDeckStack() {
@@ -541,6 +678,130 @@
     refs.tableCount.textContent = state.displayCounts.captured;
     renderBackStack(refs.deckStack, state.displayCounts.deck, "deck");
     renderBackStack(refs.capturePile, state.displayCounts.captured, "capture");
+  }
+
+  function captureCardRects(zoneElement, attributeName) {
+    return Array.from(zoneElement.querySelectorAll("[" + attributeName + "]")).reduce(function (
+      map,
+      element
+    ) {
+      map.set(element.getAttribute(attributeName), element.getBoundingClientRect());
+      return map;
+    }, new Map());
+  }
+
+  function pulseStack(element) {
+    return animateNode(
+      element,
+      [
+        { transform: "translate3d(0, 0, 0) scale(1)" },
+        { transform: "translate3d(0, -1px, 0) scale(1.025)" },
+        { transform: "translate3d(0, 0, 0) scale(1)" }
+      ],
+      {
+        duration: 200,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        fill: "both"
+      }
+    );
+  }
+
+  function setCardFaceDown(element, faceDown) {
+    element.classList.toggle("is-face-down", faceDown);
+  }
+
+  function animateCardFlip(element, faceDown, delay) {
+    const shell = element.querySelector(".card-shell");
+
+    if (!shell) {
+      setCardFaceDown(element, faceDown);
+      return Promise.resolve();
+    }
+
+    const fromRotation = faceDown ? 0 : 180;
+    const toRotation = faceDown ? 180 : 0;
+    setCardFaceDown(element, faceDown);
+
+    return animateNode(
+      shell,
+      [
+        { transform: "rotateY(" + fromRotation + "deg)" },
+        { transform: "rotateY(" + toRotation + "deg)" }
+      ],
+      {
+        duration: 280,
+        delay: delay || 0,
+        easing: "cubic-bezier(0.2, 0.85, 0.32, 1)",
+        fill: "both"
+      }
+    ).then(function () {
+      shell.style.transform = faceDown ? "rotateY(180deg)" : "rotateY(0deg)";
+    });
+  }
+
+  function animateCardLayouts(previousRects, zoneElement, attributeName) {
+    if (state.drag) {
+      return;
+    }
+
+    zoneElement.querySelectorAll("[" + attributeName + "]").forEach(function (element, index) {
+      const cardId = element.getAttribute(attributeName);
+      const previousRect = previousRects.get(cardId);
+
+      if (!previousRect || element.classList.contains("is-pending-deal")) {
+        return;
+      }
+
+      const nextRect = element.getBoundingClientRect();
+      const deltaX = previousRect.left - nextRect.left;
+      const deltaY = previousRect.top - nextRect.top;
+
+      if (Math.abs(deltaX) < 1 && Math.abs(deltaY) < 1) {
+        return;
+      }
+
+      const tilt =
+        window.getComputedStyle(element).getPropertyValue("--card-tilt").trim() || "0deg";
+      const travel = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
+      const settleLift = clamp(3 + travel * 0.018, 3, 8);
+      const recoilX = deltaX * 0.08;
+      const recoilY = deltaY * 0.08 - settleLift;
+
+      animateNode(
+        element,
+        [
+          {
+            transform:
+              "translate3d(" +
+              deltaX.toFixed(2) +
+              "px, " +
+              deltaY.toFixed(2) +
+              "px, 0) rotate(" +
+              tilt +
+              ") scale(0.985)"
+          },
+          {
+            transform:
+              "translate3d(" +
+              recoilX.toFixed(2) +
+              "px, " +
+              recoilY.toFixed(2) +
+              "px, 0) rotate(" +
+              tilt +
+              ") scale(1.012)",
+            offset: 0.72
+          },
+          {
+            transform: "translate3d(0px, 0px, 0) rotate(" + tilt + ") scale(1)"
+          }
+        ],
+        {
+          duration: 205 + Math.min(index, 4) * 20,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          fill: "both"
+        }
+      );
+    });
   }
 
   function highlightedTableIds() {
@@ -562,7 +823,7 @@
     refs.tableZone.classList.toggle("is-discard-zone", Boolean(discardOnly));
     refs.tableZone.innerHTML =
       state.game.table.length === 0
-        ? '<div class="empty-state">Tavolo vuoto. La prossima presa completa vale una nuova scopa.</div>'
+        ? ""
         : state.game.table
             .map(function (card, index) {
               return buildCardMarkup(card, {
@@ -611,31 +872,25 @@
       return;
     }
 
-    const hasWon = state.game.table.length === 0;
-    const scopaLabel = formatScopeCount(state.game.scopeCount);
-
-    refs.gameOverKicker.textContent = hasWon ? "Vittoria" : "Partita finita";
-    refs.gameOverTitle.textContent = hasWon ? "Tavolo pulito" : "Tavolo non chiuso";
-    refs.gameOverDetail.textContent = hasWon
-      ? "Hai chiuso la partita con il tavolo vuoto, " +
-        scopaLabel +
-        " e " +
-        state.game.captured.length +
-        " carte prese."
-      : "Sono rimaste " +
-        state.game.table.length +
-        " carte sul tavolo. Totale: " +
-        scopaLabel +
-        " e " +
-        state.game.captured.length +
-        " carte prese.";
+    const outcome = getVictoryOutcome(state.game);
+    refs.gameOverKicker.classList.add("hidden");
+    refs.gameOverTitle.textContent = outcome.hasWon ? "Vittoria" : "Sconfitta";
+    refs.gameOverDetail.innerHTML =
+      '<strong class="game-over-coins-label">Monete</strong> <span class="game-over-coins-value">' +
+      escapeHtml(formatCoinCount(state.coins)) +
+      "</span>";
   }
 
   function render() {
+    const previousTableRects = captureCardRects(refs.tableZone, "data-table-id");
+    const previousHandRects = captureCardRects(refs.handZone, "data-hand-id");
+
     renderHud();
     renderDeckStack();
     renderTable();
     renderHand();
+    animateCardLayouts(previousTableRects, refs.tableZone, "data-table-id");
+    animateCardLayouts(previousHandRects, refs.handZone, "data-hand-id");
     renderMoveTargets();
     renderStartScreen();
     renderGameOver();
@@ -698,6 +953,79 @@
     });
   }
 
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function buildFlightKeyframes(options) {
+    const dx = options.toLeft - options.fromLeft;
+    const dy = options.toTop - options.fromTop;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    const fromRotation = options.fromRotation || 0;
+    const toRotation = options.toRotation || 0;
+    const lift = options.lift != null ? options.lift : clamp(distance * 0.16, 18, 52);
+    const curveX = options.curveX != null ? options.curveX : clamp(dx * 0.08, -18, 18);
+    const midLeft =
+      options.midLeft != null ? options.midLeft : options.fromLeft + dx * 0.58 + curveX;
+    const midTop =
+      options.midTop != null ? options.midTop : Math.min(options.fromTop, options.toTop) - lift;
+    const midRotation =
+      options.midRotation != null
+        ? options.midRotation
+        : clamp(fromRotation + dx * 0.02, -12, 12);
+    const startScale = options.startScale != null ? options.startScale : 1;
+    const midScale = options.midScale != null ? options.midScale : Math.min(1.04, startScale + 0.04);
+    const endScale = options.endScale != null ? options.endScale : 1;
+    const overshootScale =
+      options.overshootScale != null ? options.overshootScale : Math.max(endScale, endScale * 1.01);
+    const overshootY =
+      options.overshootY != null ? options.overshootY : clamp(distance * 0.015, 3, 8);
+    const nearEndLeft = options.nearEndLeft != null ? options.nearEndLeft : options.toLeft;
+    const nearEndTop =
+      options.nearEndTop != null ? options.nearEndTop : options.toTop - overshootY;
+    const startOpacity = options.startOpacity != null ? options.startOpacity : 1;
+    const midOpacity = options.midOpacity != null ? options.midOpacity : 1;
+    const endOpacity = options.endOpacity != null ? options.endOpacity : 1;
+
+    return [
+      {
+        left: options.fromLeft + "px",
+        top: options.fromTop + "px",
+        transform: "translate3d(0, 0, 0) rotate(" + fromRotation + "deg) scale(" + startScale + ")",
+        opacity: startOpacity
+      },
+      {
+        left: midLeft + "px",
+        top: midTop + "px",
+        transform: "translate3d(0, 0, 0) rotate(" + midRotation + "deg) scale(" + midScale + ")",
+        opacity: midOpacity,
+        offset: options.midOffset != null ? options.midOffset : 0.62
+      },
+      {
+        left: nearEndLeft + "px",
+        top: nearEndTop + "px",
+        transform:
+          "translate3d(0, 0, 0) rotate(" +
+          (options.nearEndRotation != null ? options.nearEndRotation : toRotation * 0.4) +
+          "deg) scale(" +
+          overshootScale +
+          ")",
+        opacity: endOpacity,
+        offset: options.nearEndOffset != null ? options.nearEndOffset : 0.9
+      },
+      {
+        left: options.toLeft + "px",
+        top: options.toTop + "px",
+        transform: "translate3d(0, 0, 0) rotate(" + toRotation + "deg) scale(" + endScale + ")",
+        opacity: endOpacity
+      }
+    ];
+  }
+
+  function animateFlight(node, options, animationOptions) {
+    return animateNode(node, buildFlightKeyframes(options), animationOptions);
+  }
+
   async function playDealAnimations() {
     const entries = collectDealEntries();
 
@@ -712,74 +1040,88 @@
     }
 
     const originRect = deckOriginRect();
-    const promises = entries.map(function (entry, index) {
+    const landedHandElements = [];
+
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
       const rect = entry.element.getBoundingClientRect();
       const clone = entry.element.cloneNode(true);
       const tilt =
-        window.getComputedStyle(entry.element).getPropertyValue("--card-tilt").trim() || "0deg";
+        parseFloat(window.getComputedStyle(entry.element).getPropertyValue("--card-tilt")) || 0;
       const startLeft = originRect.left + originRect.width * 0.5 - rect.width * 0.5 + index * 1.5;
       const startTop = originRect.top + originRect.height * 0.18 - rect.height * 0.5 - index * 0.8;
+      const curveX = (entry.zone === "table" ? -1 : 1) * (10 + Math.min(index, 2) * 2);
+      const distance = Math.sqrt(
+        (rect.left - startLeft) * (rect.left - startLeft) +
+          (rect.top - startTop) * (rect.top - startTop)
+      );
 
       clone.classList.remove("is-pending-deal");
       clone.classList.add("deal-shot");
+      clone.classList.add("is-face-down");
       clone.style.left = startLeft + "px";
       clone.style.top = startTop + "px";
       clone.style.width = rect.width + "px";
       clone.style.height = rect.height + "px";
       clone.style.margin = "0";
-      clone.style.transform = "scale(0.78) rotate(-10deg)";
-      clone.style.opacity = "0.2";
+      clone.style.transform = "scale(0.76) rotate(-8deg)";
+      clone.style.opacity = "0";
       document.body.appendChild(clone);
 
-      return animateNode(
+      await animateFlight(
         clone,
-        [
-          {
-            left: startLeft + "px",
-            top: startTop + "px",
-            transform: "scale(0.78) rotate(-10deg)",
-            opacity: 0.22
-          },
-          {
-            left: rect.left + "px",
-            top: rect.top + "px",
-            transform: "scale(1) rotate(" + tilt + ")",
-            opacity: 1
-          }
-        ],
         {
-          duration: entry.zone === "table" ? 420 : 460,
-          delay: index * 78,
-          easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+          fromLeft: startLeft,
+          fromTop: startTop,
+          toLeft: rect.left,
+          toTop: rect.top,
+          fromRotation: -5,
+          midRotation: entry.zone === "table" ? -2.4 : 2.4,
+          toRotation: tilt,
+          startScale: 0.84,
+          midScale: 0.94,
+          endScale: 1,
+          startOpacity: 0,
+          midOpacity: 1,
+          curveX: curveX,
+          lift: clamp(distance * 0.14, 18, 40),
+          nearEndTop: rect.top - 4,
+          overshootScale: 1.015,
+          midOffset: 0.6,
+          nearEndOffset: 0.88
+        },
+        {
+          duration: entry.zone === "table" ? 235 : 255,
+          easing: "cubic-bezier(0.2, 0.85, 0.32, 1)",
           fill: "forwards"
         }
-      )
-        .then(function () {
-          entry.element.classList.remove("is-pending-deal");
-          return animateNode(
-            entry.element,
-            [
-              { transform: "translateY(-4px) rotate(" + tilt + ") scale(0.985)" },
-              { transform: "translateY(0px) rotate(" + tilt + ") scale(1)" }
-            ],
-            {
-              duration: 140,
-              easing: "ease-out",
-              fill: "both"
-            }
-          );
-        })
-        .then(function () {
-          state.displayCounts.deck = Math.max(state.game.deck.length, state.displayCounts.deck - 1);
-          renderDeckStack();
-        })
-        .finally(function () {
-          clone.remove();
-        });
-    });
+      );
 
-    await Promise.all(promises);
-    await wait(40);
+      entry.element.classList.remove("is-pending-deal");
+      setCardFaceDown(entry.element, true);
+
+      if (entry.zone === "table") {
+        animateCardFlip(entry.element, false, 12);
+      } else {
+        landedHandElements.push(entry.element);
+      }
+
+      state.displayCounts.deck = Math.max(state.game.deck.length, state.displayCounts.deck - 1);
+      renderDeckStack();
+      pulseStack(refs.deckStack);
+      clone.remove();
+      await wait(24);
+    }
+
+    if (landedHandElements.length > 0) {
+      await Promise.all(
+        landedHandElements.map(function (element, index) {
+          return animateCardFlip(element, false, index * 72);
+        })
+      );
+    }
+
+    await wait(28);
     state.displayCounts.deck = state.game.deck.length;
     state.dealIds = { hand: [], table: [] };
     state.dealAnimationQueued = false;
@@ -910,15 +1252,16 @@
   function createGhostFromElement(element) {
     const rect = element.getBoundingClientRect();
     const ghost = element.cloneNode(true);
+    const tilt = parseFloat(window.getComputedStyle(element).getPropertyValue("--card-tilt")) || 0;
     ghost.classList.add("drag-ghost");
     ghost.style.left = rect.left + "px";
     ghost.style.top = rect.top + "px";
     ghost.style.width = rect.width + "px";
     ghost.style.height = rect.height + "px";
     ghost.style.margin = "0";
-    ghost.style.transform = "translate(0px, 0px) rotate(0deg)";
+    ghost.style.transform = "translate3d(0, 0, 0) rotate(" + tilt + "deg) scale(1)";
     document.body.appendChild(ghost);
-    return { ghost, rect };
+    return { ghost, rect, tilt };
   }
 
   function animateNode(node, keyframes, options) {
@@ -948,14 +1291,83 @@
     }
   }
 
+  function calculateCoinReward(moveResult, nextGame) {
+    if (!moveResult || !moveResult.evaluation) {
+      return 0;
+    }
+
+    let reward = moveResult.evaluation.captureCount * COIN_REWARD_PER_CAPTURED_CARD;
+
+    if (moveResult.scopa) {
+      reward += COIN_REWARD_SCOPA_BONUS;
+    }
+
+    if (nextGame && nextGame.gameOver && nextGame.table.length === 0) {
+      reward += COIN_REWARD_CLEAN_TABLE_BONUS;
+    }
+
+    return reward;
+  }
+
+  function addCoins(amount) {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return;
+    }
+
+    state.coins += amount;
+    saveCoinTotal(state.coins);
+  }
+
+  function clearCoinGainEffect() {
+    if (state.coinEffectTimer) {
+      window.clearTimeout(state.coinEffectTimer);
+      state.coinEffectTimer = 0;
+    }
+
+    refs.hudBank.classList.remove("is-earning");
+    refs.coinGain.classList.remove("is-visible");
+    refs.coinGain.textContent = "";
+  }
+
+  function showCoinGain(amount) {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return;
+    }
+
+    clearCoinGainEffect();
+    refs.coinGain.textContent = "+" + formatCoinCount(amount);
+    refs.hudBank.classList.remove("is-earning");
+    void refs.hudBank.offsetWidth;
+    refs.hudBank.classList.add("is-earning");
+    refs.coinGain.classList.add("is-visible");
+    state.coinEffectTimer = window.setTimeout(function () {
+      clearCoinGainEffect();
+    }, 1650);
+  }
+
   function clearTransientShots() {
     document.querySelectorAll(".deal-shot, .floating-shot, .drag-ghost").forEach(function (node) {
       node.remove();
     });
   }
 
+  function releaseDragPointer(drag) {
+    if (!drag || !drag.pointerOwner || !drag.pointerOwner.releasePointerCapture) {
+      return;
+    }
+
+    try {
+      if (drag.pointerOwner.hasPointerCapture(drag.pointerId)) {
+        drag.pointerOwner.releasePointerCapture(drag.pointerId);
+      }
+    } catch (error) {
+      return;
+    }
+  }
+
   function startNewGame() {
     clearTransientShots();
+    clearCoinGainEffect();
     state.game = logic.createInitialState();
     state.hasStarted = true;
     state.animating = true;
@@ -989,6 +1401,25 @@
 
     state.drag.ghost.style.left = clientX - state.drag.pointerOffsetX + "px";
     state.drag.ghost.style.top = clientY - state.drag.pointerOffsetY + "px";
+    const now = performance.now();
+    const dt = Math.max(16, now - state.drag.lastMoveAt);
+    const dx = clientX - state.drag.lastClientX;
+    const dy = clientY - state.drag.lastClientY;
+    const velocityX = dx / dt;
+    const velocityY = dy / dt;
+    const targetRotation = clamp(state.drag.baseRotation + velocityX * 34, -9, 9);
+    const lift = clamp((Math.abs(velocityX) + Math.abs(velocityY)) * 14, 1.5, 6);
+
+    state.drag.currentRotation = state.drag.currentRotation * 0.72 + targetRotation * 0.28;
+    state.drag.ghost.style.transform =
+      "translate3d(0, -" +
+      lift.toFixed(2) +
+      "px, 0) rotate(" +
+      state.drag.currentRotation.toFixed(2) +
+      "deg) scale(1.02)";
+    state.drag.lastClientX = clientX;
+    state.drag.lastClientY = clientY;
+    state.drag.lastMoveAt = now;
   }
 
   function refreshDragState(clientX, clientY) {
@@ -1007,27 +1438,49 @@
     }
   }
 
-  async function animateGhostTo(ghost, fromLeft, fromTop, toLeft, toTop, scale, duration) {
-    await animateNode(
+  async function animateGhostTo(
+    ghost,
+    fromLeft,
+    fromTop,
+    toLeft,
+    toTop,
+    scale,
+    duration,
+    flightOptions
+  ) {
+    const options = flightOptions || {};
+    const distance = Math.sqrt((toLeft - fromLeft) * (toLeft - fromLeft) + (toTop - fromTop) * (toTop - fromTop));
+
+    await animateFlight(
       ghost,
-      [
-        { left: fromLeft + "px", top: fromTop + "px", transform: "scale(1)", opacity: 1 },
-        {
-          left: toLeft + "px",
-          top: toTop + "px",
-          transform: "scale(" + scale + ")",
-          opacity: 1
-        }
-      ],
+      {
+        fromLeft: fromLeft,
+        fromTop: fromTop,
+        toLeft: toLeft,
+        toTop: toTop,
+        fromRotation: options.fromRotation || 0,
+        toRotation: options.toRotation || 0,
+        startScale: options.startScale != null ? options.startScale : 1.02,
+        midScale: options.midScale != null ? options.midScale : 1.03,
+        endScale: scale,
+        curveX: options.curveX,
+        lift: options.lift != null ? options.lift : clamp(distance * 0.12, 12, 34),
+        overshootScale: options.overshootScale != null ? options.overshootScale : Math.max(scale, scale * 1.008),
+        overshootY: options.overshootY,
+        midOffset: options.midOffset,
+        nearEndOffset: options.nearEndOffset
+      },
       {
         duration: duration,
-        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        easing: options.easing || "cubic-bezier(0.2, 0.85, 0.32, 1)",
         fill: "forwards"
       }
     );
 
     ghost.style.left = toLeft + "px";
     ghost.style.top = toTop + "px";
+    ghost.style.transform =
+      "translate3d(0, 0, 0) rotate(" + (options.toRotation || 0) + "deg) scale(" + scale + ")";
   }
 
   async function animateReturnToHand() {
@@ -1046,7 +1499,13 @@
       drag.originRect.left,
       drag.originRect.top,
       1,
-      180
+      250,
+      {
+        fromRotation: drag.currentRotation,
+        toRotation: drag.baseRotation,
+        startScale: 1.02,
+        midScale: 1.025
+      }
     );
   }
 
@@ -1062,32 +1521,43 @@
       });
 
     const promises = shots.map(function (shot, index) {
-      return animateNode(
+      const endLeft = pileRect.left + index * 2;
+      const endTop = pileRect.top - index * 2;
+      const tilt =
+        parseFloat(window.getComputedStyle(shot.clone).getPropertyValue("--card-tilt")) || 0;
+      const distance = Math.sqrt(
+        (endLeft - shot.rect.left) * (endLeft - shot.rect.left) +
+          (endTop - shot.rect.top) * (endTop - shot.rect.top)
+      );
+
+      return animateFlight(
         shot.clone,
-        [
-          {
-            left: shot.rect.left + "px",
-            top: shot.rect.top + "px",
-            transform: "scale(1)",
-            opacity: 1
-          },
-          {
-            left: pileRect.left + index * 2 + "px",
-            top: pileRect.top - index * 2 + "px",
-            transform: "scale(0.35) rotate(-8deg)",
-            opacity: 0.92
-          }
-        ],
         {
-          duration: 300,
-          delay: 18 + index * 24,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          fromLeft: shot.rect.left,
+          fromTop: shot.rect.top,
+          toLeft: endLeft,
+          toTop: endTop,
+          fromRotation: tilt,
+          toRotation: -6 + index * 0.7,
+          startScale: 1,
+          midScale: 0.86,
+          endScale: 0.34,
+          curveX: index % 2 === 0 ? -10 : 10,
+          lift: clamp(distance * 0.15, 24, 50),
+          overshootScale: 0.36,
+          endOpacity: 0.92
+        },
+        {
+          duration: 360,
+          delay: 10 + index * 18,
+          easing: "cubic-bezier(0.2, 0.85, 0.32, 1)",
           fill: "forwards"
         }
       )
         .then(function () {
           state.displayCounts.captured += 1;
           renderDeckStack();
+          return pulseStack(refs.capturePile);
         })
         .finally(function () {
           shot.clone.remove();
@@ -1117,49 +1587,68 @@
       return;
     }
 
+    const coinReward = calculateCoinReward(result.moveResult, result.state);
     const currentLeft = parseFloat(drag.ghost.style.left);
     const currentTop = parseFloat(drag.ghost.style.top);
     const settleLeft = target.clientX - drag.originRect.width / 2;
     const settleTop = target.clientY - drag.originRect.height / 2;
 
-    await animateGhostTo(drag.ghost, currentLeft, currentTop, settleLeft, settleTop, 0.98, 120);
+    await animateGhostTo(drag.ghost, currentLeft, currentTop, settleLeft, settleTop, 0.99, 180, {
+      fromRotation: drag.currentRotation,
+      toRotation: 0,
+      startScale: 1.02,
+      midScale: 1.03
+    });
 
     if (target.selectedIds.length > 0) {
       const pileRect = refs.capturePile.getBoundingClientRect();
-      const handFlight = animateNode(
+      const distance = Math.sqrt(
+        (pileRect.left - settleLeft) * (pileRect.left - settleLeft) +
+          (pileRect.top - settleTop) * (pileRect.top - settleTop)
+      );
+      const handFlight = animateFlight(
         drag.ghost,
-        [
-          {
-            left: settleLeft + "px",
-            top: settleTop + "px",
-            transform: "scale(0.96)",
-            opacity: 1
-          },
-          {
-            left: pileRect.left + "px",
-            top: pileRect.top + "px",
-            transform: "scale(0.35) rotate(-10deg)",
-            opacity: 0.92
-          }
-        ],
         {
-          duration: 300,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          fromLeft: settleLeft,
+          fromTop: settleTop,
+          toLeft: pileRect.left,
+          toTop: pileRect.top,
+          fromRotation: 0,
+          toRotation: -7,
+          startScale: 0.99,
+          midScale: 0.82,
+          endScale: 0.34,
+          curveX: -8,
+          lift: clamp(distance * 0.15, 24, 48),
+          overshootScale: 0.36,
+          endOpacity: 0.92
+        },
+        {
+          duration: 360,
+          easing: "cubic-bezier(0.2, 0.85, 0.32, 1)",
           fill: "forwards"
         }
       ).then(function () {
         state.displayCounts.captured += 1;
         renderDeckStack();
+        return pulseStack(refs.capturePile);
       });
 
       await Promise.all([handFlight, animateCaptureToPile(target.selectedIds)]);
     } else {
-      await animateGhostTo(drag.ghost, settleLeft, settleTop, settleLeft, settleTop, 0.98, 80);
+      await animateGhostTo(drag.ghost, settleLeft, settleTop, settleLeft, settleTop, 0.99, 110, {
+        fromRotation: 0,
+        toRotation: 0,
+        lift: 6,
+        midScale: 1.01,
+        overshootScale: 1.004
+      });
     }
 
     drag.ghost.remove();
     const previousGame = state.game;
     state.game = result.state;
+    addCoins(coinReward);
     state.dealIds = computeDealIds(previousGame, state.game);
     updateBestScopeIfNeeded();
     if (target.selectedIds.length === 0) {
@@ -1168,6 +1657,7 @@
     state.drag = null;
     state.animating = hasPendingDeals();
     render();
+    showCoinGain(coinReward);
   }
 
   function beginDrag(event, cardElement, handCardId) {
@@ -1176,11 +1666,26 @@
     }
 
     event.preventDefault();
+
+    if (cardElement.setPointerCapture) {
+      try {
+        cardElement.setPointerCapture(event.pointerId);
+      } catch (error) {
+        // Alcuni browser o device possono rifiutare il capture senza compromettere il drag.
+      }
+    }
+
     const dragGhost = createGhostFromElement(cardElement);
     state.drag = {
       handCardId: handCardId,
       pointerId: event.pointerId,
+      pointerOwner: cardElement,
       ghost: dragGhost.ghost,
+      baseRotation: dragGhost.tilt,
+      currentRotation: dragGhost.tilt,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      lastMoveAt: performance.now(),
       originRect: dragGhost.rect,
       pointerOffsetX: event.clientX - dragGhost.rect.left,
       pointerOffsetY: event.clientY - dragGhost.rect.top,
@@ -1197,6 +1702,7 @@
       return;
     }
 
+    releaseDragPointer(state.drag);
     state.animating = true;
     refreshDragState(clientX, clientY);
     let target = state.drag.activeTarget;

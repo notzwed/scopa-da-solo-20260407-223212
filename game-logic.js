@@ -447,9 +447,7 @@
     if (nextState.hand.length === 0 && nextState.deck.length === 0) {
       nextState.gameOver = true;
       drawDetail +=
-        nextState.table.length === 0
-          ? " Partita chiusa con tavolo pulito."
-          : " Partita finita con " + nextState.table.length + " carte ancora sul tavolo.";
+        " Partita finita con " + nextState.table.length + " carte ancora sul tavolo.";
     }
 
     var turnId = "move-" + nextState.turnCount;
